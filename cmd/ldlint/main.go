@@ -3,10 +3,13 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/kevhq/ldlint/internal/extract"
 	"github.com/kevhq/ldlint/internal/reporter"
@@ -14,10 +17,15 @@ import (
 	"github.com/kevhq/ldlint/internal/vocabulary"
 )
 
+var version = "0.1.0"
+
 func main() {
+	showVersion := flag.Bool("version", false, "Print version and exit")
 	refresh := flag.Bool("refresh", false, "Force refresh of the schema.org vocabulary cache")
+	explain := flag.String("explain", "", "Show valid properties and ancestors for a schema.org type")
 	format := flag.String("format", "text", "Output format: text or json")
 	quiet := flag.Bool("quiet", false, "Only show errors (suppress OK schemas)")
+	verbose := flag.Bool("verbose", false, "Show property names for each schema")
 	noColor := flag.Bool("no-color", false, "Disable colored output")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: ldlint [flags] <files or directories...>\n\n")
@@ -30,10 +38,9 @@ func main() {
 	}
 	flag.Parse()
 
-	args := flag.Args()
-	if len(args) == 0 {
-		flag.Usage()
-		os.Exit(2)
+	if *showVersion {
+		fmt.Printf("ldlint %s\n", version)
+		os.Exit(0)
 	}
 
 	// Load vocabulary
@@ -43,8 +50,32 @@ func main() {
 		os.Exit(2)
 	}
 
+	args := flag.Args()
+
+	// Support "ldlint explain <Type>" as subcommand
+	if len(args) >= 2 && args[0] == "explain" {
+		explainType(args[1], vocab, !*noColor)
+		os.Exit(0)
+	}
+	if *explain != "" {
+		explainType(*explain, vocab, !*noColor)
+		os.Exit(0)
+	}
+
+	if len(args) == 0 {
+		if *refresh {
+			fmt.Println("Vocabulary cache refreshed.")
+			os.Exit(0)
+		}
+		flag.Usage()
+		os.Exit(2)
+	}
+
+	start := time.Now()
+
 	// Collect files
 	files, stdinMode := collectFiles(args)
+	sort.Strings(files)
 
 	var results []validate.Result
 
@@ -67,12 +98,19 @@ func main() {
 	useColor := !*noColor && isTerminal()
 
 	// Report
-	outFormat := reporter.FormatText
-	if *format == "json" {
+	var outFormat reporter.Format
+	switch *format {
+	case "text":
+		outFormat = reporter.FormatText
+	case "json":
 		outFormat = reporter.FormatJSON
+	default:
+		fmt.Fprintf(os.Stderr, "ldlint: unknown format %q (use \"text\" or \"json\")\n", *format)
+		os.Exit(2)
 	}
 
-	totalErrors := reporter.Report(os.Stdout, results, outFormat, useColor)
+	elapsed := time.Since(start)
+	totalErrors := reporter.Report(os.Stdout, results, outFormat, useColor, *verbose, elapsed)
 	if totalErrors > 0 {
 		os.Exit(1)
 	}
@@ -125,7 +163,7 @@ func processFile(path string, vocab *vocabulary.Vocab) validate.Result {
 	return processReader(f, path, vocab)
 }
 
-func processReader(r *os.File, name string, vocab *vocabulary.Vocab) validate.Result {
+func processReader(r io.Reader, name string, vocab *vocabulary.Vocab) validate.Result {
 	blocks, err := extract.FromReader(r)
 	if err != nil {
 		return validate.Result{
@@ -134,10 +172,10 @@ func processReader(r *os.File, name string, vocab *vocabulary.Vocab) validate.Re
 		}
 	}
 
-	result := validate.Result{File: name}
+	result := validate.Result{File: name, Schemas: []validate.SchemaResult{}}
 	for _, block := range blocks {
-		sr := validate.Block(block.Data, vocab)
-		result.Schemas = append(result.Schemas, sr)
+		results := validate.Blocks(block.Data, vocab)
+		result.Schemas = append(result.Schemas, results...)
 	}
 	return result
 }
@@ -164,4 +202,47 @@ func isTerminal() bool {
 		return false
 	}
 	return fi.Mode()&os.ModeCharDevice != 0
+}
+
+func explainType(typeName string, vocab *vocabulary.Vocab, color bool) {
+	const (
+		reset = "\033[0m"
+		bold  = "\033[1m"
+		dim   = "\033[2m"
+		cyan  = "\033[36m"
+	)
+
+	if !vocab.IsKnownType(typeName) {
+		fmt.Fprintf(os.Stderr, "ldlint: %q is not a known schema.org type\n", typeName)
+		os.Exit(1)
+	}
+
+	// Type name
+	if color {
+		fmt.Printf("%s%s%s\n", bold, typeName, reset)
+	} else {
+		fmt.Println(typeName)
+	}
+
+	// Ancestors
+	ancestors := vocab.AncestorsOf(typeName)
+	if len(ancestors) > 0 {
+		label := "  ancestors: "
+		if color {
+			label = dim + label + reset
+		}
+		fmt.Printf("%s%s\n", label, strings.Join(ancestors, " > "))
+	}
+
+	// Properties
+	props := vocab.PropertiesOf(typeName)
+	sort.Strings(props)
+	fmt.Printf("\n  %d valid properties:\n", len(props))
+	for _, p := range props {
+		if color {
+			fmt.Printf("    %s%s%s\n", cyan, p, reset)
+		} else {
+			fmt.Printf("    %s\n", p)
+		}
+	}
 }

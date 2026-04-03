@@ -1,8 +1,8 @@
 # ldlint
 
-A fast CLI tool that validates JSON-LD structured data against the [schema.org](https://schema.org) vocabulary.
+Finds schema.org mistakes that Google's Rich Results Test and most validators miss.
 
-Extracts JSON-LD from HTML files, checks every property against the schema.org type hierarchy (including inherited properties), and reports invalid properties with hints about where they actually belong.
+A fast CLI tool for validating JSON-LD against the [schema.org](https://schema.org) vocabulary. Catches invalid properties, wrong types, and schema misuse that most tools don't detect.
 
 ## Install
 
@@ -29,19 +29,28 @@ ldlint --format json dist/
 ldlint --refresh dist/
 ```
 
-## Output
+## Example: catches an invalid `guide` property on TouristTrip
 
 ```
 dist/en/tours/monte-alban/index.html
   TouristTrip
-    PROPERTY  "guide" is not a valid property on TouristTrip
-              ancestors: Trip > Intangible > Thing
-              valid on: CreativeWork, Event, ...
+    ERROR  PROPERTY  "guide" is not valid on TouristTrip
+                     ancestors: Trip > Intangible > Thing
+                     valid on: CreativeWork, Event, ...
   LocalBusiness        OK (18 properties)
   WebSite              OK (5 properties)
 
 1 file(s), 3 schema(s), 1 error(s)
 ```
+
+## Why not Google Rich Results Test?
+
+Google's Rich Results Test only validates structured data for the specific rich result types it supports.
+
+ldlint validates against the full schema.org vocabulary, including:
+- Non-rich-result schemas (TouristTrip, Person, ItemList, etc.)
+- Property misuse (valid property, used on the wrong type)
+- Full type hierarchy validation with inheritance
 
 ## Error Categories
 
@@ -49,6 +58,12 @@ dist/en/tours/monte-alban/index.html
 - **TYPE** -- unknown schema.org type
 - **PARSE** -- invalid JSON in a JSON-LD block
 - **EXTRACT** -- HTML extraction failed
+
+## Exit Codes
+
+- `0` -- no errors
+- `1` -- validation errors found
+- `2` -- usage error or vocabulary fetch failure
 
 ## How It Works
 
@@ -61,10 +76,13 @@ dist/en/tours/monte-alban/index.html
 
 | Flag | Description |
 |------|-------------|
+| `--explain <Type>` | Show valid properties and ancestors for a type |
 | `--format text\|json` | Output format (default: text) |
 | `--quiet` | Only show schemas with errors |
+| `--verbose` | Show property names for each schema |
 | `--no-color` | Disable colored output |
 | `--refresh` | Force refresh of cached vocabulary |
+| `--version` | Print version and exit |
 
 ## Supported Input
 

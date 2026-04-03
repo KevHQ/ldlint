@@ -4,6 +4,7 @@ package validate
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/kevhq/ldlint/internal/vocabulary"
@@ -31,9 +32,10 @@ type Issue struct {
 
 // SchemaResult holds the validation result for a single JSON-LD schema block.
 type SchemaResult struct {
-	Types      []string `json:"types"`
-	Issues     []Issue  `json:"issues,omitempty"`
-	Properties int      `json:"properties"`
+	Types         []string `json:"types"`
+	Issues        []Issue  `json:"issues,omitempty"`
+	Properties    int      `json:"properties"`
+	PropertyNames []string `json:"propertyNames,omitempty"`
 }
 
 // Result holds the validation results for a single file.
@@ -71,6 +73,23 @@ func Block(data json.RawMessage, vocab *vocabulary.Vocab) SchemaResult {
 	return validateObject(obj, vocab, "")
 }
 
+// Blocks validates a JSON-LD block that may be a single object or an array.
+// Returns one SchemaResult per schema found.
+func Blocks(data json.RawMessage, vocab *vocabulary.Vocab) []SchemaResult {
+	// Try as array first
+	var arr []json.RawMessage
+	if err := json.Unmarshal(data, &arr); err == nil {
+		var results []SchemaResult
+		for _, item := range arr {
+			results = append(results, Block(item, vocab))
+		}
+		return results
+	}
+
+	// Single object
+	return []SchemaResult{Block(data, vocab)}
+}
+
 func validateObject(obj map[string]json.RawMessage, vocab *vocabulary.Vocab, path string) SchemaResult {
 	types := extractTypes(obj)
 	result := SchemaResult{Types: types}
@@ -98,6 +117,7 @@ func validateObject(obj map[string]json.RawMessage, vocab *vocabulary.Vocab, pat
 			continue
 		}
 		result.Properties++
+		result.PropertyNames = append(result.PropertyNames, key)
 
 		valid := false
 		for _, t := range types {
@@ -115,7 +135,7 @@ func validateObject(obj map[string]json.RawMessage, vocab *vocabulary.Vocab, pat
 				Kind:      KindProperty,
 				TypeName:  strings.Join(types, ", "),
 				Property:  key,
-				Message:   fmt.Sprintf("%q is not a valid property on %s", key, strings.Join(types, ", ")),
+				Message:   fmt.Sprintf("%q is not valid on %s", key, strings.Join(types, ", ")),
 				Ancestors: ancestors,
 				ValidOn:   limitSlice(domains, 5),
 				Path:      propertyPath(path, key),
@@ -126,6 +146,7 @@ func validateObject(obj map[string]json.RawMessage, vocab *vocabulary.Vocab, pat
 		recurseIntoValue(val, vocab, propertyPath(path, key), &result)
 	}
 
+	sort.Strings(result.PropertyNames)
 	return result
 }
 

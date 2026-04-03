@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/kevhq/ldlint/internal/validate"
 )
@@ -15,8 +16,7 @@ const (
 	reset  = "\033[0m"
 	red    = "\033[31m"
 	green  = "\033[32m"
-	yellow = "\033[33m"
-	bold   = "\033[1m"
+	bold = "\033[1m"
 	dim    = "\033[2m"
 )
 
@@ -29,26 +29,43 @@ const (
 )
 
 // Report writes validation results to the writer.
-func Report(w io.Writer, results []validate.Result, format Format, useColor bool) int {
+func Report(w io.Writer, results []validate.Result, format Format, useColor bool, verbose bool, elapsed time.Duration) int {
 	if format == FormatJSON {
-		return reportJSON(w, results)
+		return reportJSON(w, results, elapsed)
 	}
-	return reportText(w, results, useColor)
+	return reportText(w, results, useColor, verbose, elapsed)
 }
 
-func reportJSON(w io.Writer, results []validate.Result) int {
+func reportJSON(w io.Writer, results []validate.Result, elapsed time.Duration) int {
+	totalFiles := len(results)
+	totalSchemas := 0
+	totalErrors := 0
+	for _, r := range results {
+		totalErrors += r.TotalErrors()
+		totalSchemas += len(r.Schemas)
+	}
+
+	output := struct {
+		Results      []validate.Result `json:"results"`
+		TotalFiles   int               `json:"totalFiles"`
+		TotalSchemas int               `json:"totalSchemas"`
+		TotalErrors  int               `json:"totalErrors"`
+		Elapsed      string            `json:"elapsed"`
+	}{
+		Results:      results,
+		TotalFiles:   totalFiles,
+		TotalSchemas: totalSchemas,
+		TotalErrors:  totalErrors,
+		Elapsed:      fmt.Sprintf("%.2fs", elapsed.Seconds()),
+	}
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
-	_ = enc.Encode(results)
+	_ = enc.Encode(output)
 
-	total := 0
-	for _, r := range results {
-		total += r.TotalErrors()
-	}
-	return total
+	return totalErrors
 }
 
-func reportText(w io.Writer, results []validate.Result, color bool) int {
+func reportText(w io.Writer, results []validate.Result, color bool, verbose bool, elapsed time.Duration) int {
 	totalFiles := len(results)
 	totalSchemas := 0
 	totalErrors := 0
@@ -76,6 +93,11 @@ func reportText(w io.Writer, results []validate.Result, color bool) int {
 
 			if len(s.Issues) == 0 {
 				fmt.Fprintf(w, "  %-20s %s\n", typeName, okMsg(s.Properties, color))
+				if verbose && len(s.PropertyNames) > 0 {
+					for _, p := range s.PropertyNames {
+						fmt.Fprintf(w, "    %s\n", dimText(p, color))
+					}
+				}
 				continue
 			}
 
@@ -85,6 +107,11 @@ func reportText(w io.Writer, results []validate.Result, color bool) int {
 				tag := errorTag(string(issue.Kind), color)
 				fmt.Fprintf(w, "    %s  %s\n", tag, issue.Message)
 
+				if issue.Path != "" && issue.Path != issue.Property {
+					fmt.Fprintf(w, "    %s  path: %s\n",
+						padding(string(issue.Kind)),
+						dimText(issue.Path, color))
+				}
 				if len(issue.Ancestors) > 0 {
 					fmt.Fprintf(w, "    %s  ancestors: %s\n",
 						padding(string(issue.Kind)),
@@ -101,7 +128,11 @@ func reportText(w io.Writer, results []validate.Result, color bool) int {
 	}
 
 	// Summary
-	summary := fmt.Sprintf("%d file(s), %d schema(s), %d error(s)", totalFiles, totalSchemas, totalErrors)
+	summary := fmt.Sprintf("%d %s, %d %s, %d %s (%.2fs)",
+		totalFiles, plural(totalFiles, "file", "files"),
+		totalSchemas, plural(totalSchemas, "schema", "schemas"),
+		totalErrors, plural(totalErrors, "error", "errors"),
+		elapsed.Seconds())
 	if totalErrors == 0 {
 		fmt.Fprintf(w, "%s\n", greenText(summary, color))
 	} else {
@@ -119,7 +150,7 @@ func filePath(path string, color bool) string {
 }
 
 func errorTag(kind string, color bool) string {
-	tag := fmt.Sprintf("%-8s", kind)
+	tag := fmt.Sprintf("ERROR  %s", kind)
 	if color {
 		return red + tag + reset
 	}
@@ -127,7 +158,11 @@ func errorTag(kind string, color bool) string {
 }
 
 func okMsg(props int, color bool) string {
-	msg := fmt.Sprintf("OK (%d properties)", props)
+	word := "properties"
+	if props == 1 {
+		word = "property"
+	}
+	msg := fmt.Sprintf("OK (%d %s)", props, word)
 	if color {
 		return green + msg + reset
 	}
@@ -155,6 +190,13 @@ func redText(s string, color bool) string {
 	return s
 }
 
+func plural(n int, singular, p string) string {
+	if n == 1 {
+		return singular
+	}
+	return p
+}
+
 func padding(kind string) string {
-	return strings.Repeat(" ", len(kind)+8)
+	return strings.Repeat(" ", len("ERROR  ")+len(kind))
 }

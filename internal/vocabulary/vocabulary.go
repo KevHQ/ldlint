@@ -29,6 +29,19 @@ type Vocab struct {
 	PropertyDomains map[string][]string
 }
 
+// PropertiesOf returns all valid properties for a type (including inherited). Not sorted.
+func (v *Vocab) PropertiesOf(typeName string) []string {
+	props, ok := v.ValidProperties[typeName]
+	if !ok {
+		return nil
+	}
+	result := make([]string, 0, len(props))
+	for p := range props {
+		result = append(result, p)
+	}
+	return result
+}
+
 // IsKnownType returns true if the type exists in the vocabulary.
 func (v *Vocab) IsKnownType(typeName string) bool {
 	_, ok := v.ValidProperties[typeName]
@@ -158,8 +171,8 @@ func parse(data []byte) (*Vocab, error) {
 
 	// First pass: collect all classes and their parent classes
 	classParents := make(map[string][]string) // type -> direct parents
-	// Second pass: collect all properties and their domains
-	propertyDomains := make(map[string][]string) // property -> types
+	// Second pass: collect all properties and their domains (using sets to dedupe)
+	propertyDomainSets := make(map[string]map[string]bool) // property -> set of types
 
 	for _, rawNode := range raw.Graph {
 		var node graphNode
@@ -184,10 +197,20 @@ func parse(data []byte) (*Vocab, error) {
 
 		if containsAny(types, "rdf:Property") {
 			domains := extractIDRefs(node.DomainIncludes)
-			for _, d := range domains {
-				d = stripPrefix(d)
-				propertyDomains[name] = append(propertyDomains[name], d)
+			if propertyDomainSets[name] == nil {
+				propertyDomainSets[name] = make(map[string]bool)
 			}
+			for _, d := range domains {
+				propertyDomainSets[name][stripPrefix(d)] = true
+			}
+		}
+	}
+
+	// Flatten domain sets to slices
+	propertyDomains := make(map[string][]string, len(propertyDomainSets))
+	for prop, domainSet := range propertyDomainSets {
+		for d := range domainSet {
+			propertyDomains[prop] = append(propertyDomains[prop], d)
 		}
 	}
 
