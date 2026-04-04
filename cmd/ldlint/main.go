@@ -17,7 +17,7 @@ import (
 	"github.com/kevhq/ldlint/internal/vocabulary"
 )
 
-var version = "0.1.0"
+var version = "0.1.1"
 
 func main() {
 	showVersion := flag.Bool("version", false, "Print version and exit")
