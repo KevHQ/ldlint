@@ -6,6 +6,12 @@ A fast CLI tool for validating JSON-LD against the [schema.org](https://schema.o
 
 ## Install
 
+### Prebuilt binaries
+
+Download from the [Releases page](https://github.com/KevHQ/ldlint/releases).
+
+### From source
+
 ```bash
 go install github.com/kevhq/ldlint/cmd/ldlint@latest
 ```
