@@ -58,6 +58,8 @@ ldlint validates against the full schema.org vocabulary, including:
 - Property misuse (valid property, used on the wrong type)
 - Full type hierarchy validation with inheritance
 
+Read more: [Schema.org mistakes that Google's validator won't catch](https://www.kevhq.com/blog/schema-org-mistakes-google-misses/)
+
 ## Error Categories
 
 - **PROPERTY** -- known type, invalid property (with "valid on" hint)
