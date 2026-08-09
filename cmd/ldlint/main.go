@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -19,6 +21,13 @@ import (
 
 var version = "0.1.1"
 
+const (
+	fetchTimeout  = 30 * time.Second
+	maxFetchBytes = 10 << 20 // 10 MiB
+)
+
+var httpClient = &http.Client{Timeout: fetchTimeout}
+
 func main() {
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	refresh := flag.Bool("refresh", false, "Force refresh of the schema.org vocabulary cache")
@@ -28,10 +37,11 @@ func main() {
 	verbose := flag.Bool("verbose", false, "Show property names for each schema")
 	noColor := flag.Bool("no-color", false, "Disable colored output")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "Usage: ldlint [flags] <files or directories...>\n\n")
+		fmt.Fprintf(os.Stderr, "Usage: ldlint [flags] <files, directories, or URLs...>\n\n")
 		fmt.Fprintf(os.Stderr, "Validates JSON-LD structured data against the schema.org vocabulary.\n\n")
 		fmt.Fprintf(os.Stderr, "Arguments:\n")
 		fmt.Fprintf(os.Stderr, "  <path>    HTML or JSON files, or directories to walk recursively\n")
+		fmt.Fprintf(os.Stderr, "  <url>     http:// or https:// page to fetch and validate\n")
 		fmt.Fprintf(os.Stderr, "  -         Read from stdin\n\n")
 		fmt.Fprintf(os.Stderr, "Flags:\n")
 		flag.PrintDefaults()
@@ -73,19 +83,24 @@ func main() {
 
 	start := time.Now()
 
-	// Collect files
-	files, stdinMode := collectFiles(args)
-	sort.Strings(files)
+	in, inputsOK := collectInputs(args)
+	sort.Strings(in.files)
+	sort.Strings(in.urls)
 
 	var results []validate.Result
 
-	if stdinMode {
+	if in.stdin {
 		r := processReader(os.Stdin, "<stdin>", vocab)
 		results = append(results, r)
 	}
 
-	for _, f := range files {
+	for _, f := range in.files {
 		r := processFile(f, vocab)
+		results = append(results, r)
+	}
+
+	for _, u := range in.urls {
+		r := processURL(u, vocab)
 		results = append(results, r)
 	}
 
@@ -111,39 +126,71 @@ func main() {
 
 	elapsed := time.Since(start)
 	totalErrors := reporter.Report(os.Stdout, results, outFormat, useColor, *verbose, elapsed)
+
+	// Outranks validation findings: exiting 0 would let a mistyped path pass CI.
+	if !inputsOK {
+		os.Exit(2)
+	}
 	if totalErrors > 0 {
 		os.Exit(1)
 	}
 }
 
-func collectFiles(args []string) (files []string, stdinMode bool) {
+type inputs struct {
+	files []string
+	urls  []string
+	stdin bool
+}
+
+// collectInputs resolves arguments into targets. ok is false if any argument
+// could not be read, so the caller can fail instead of silently skipping it.
+func collectInputs(args []string) (in inputs, ok bool) {
+	ok = true
+	fail := func(err error) {
+		fmt.Fprintf(os.Stderr, "ldlint: %v\n", err)
+		ok = false
+	}
+
 	for _, arg := range args {
-		if arg == "-" {
-			stdinMode = true
-			continue
-		}
+		switch {
+		case arg == "-":
+			in.stdin = true
 
-		info, err := os.Stat(arg)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "ldlint: %v\n", err)
-			continue
-		}
+		case isURL(arg):
+			in.urls = append(in.urls, arg)
 
-		if info.IsDir() {
-			filepath.WalkDir(arg, func(path string, d fs.DirEntry, err error) error {
+		default:
+			info, err := os.Stat(arg)
+			if err != nil {
+				fail(err)
+				continue
+			}
+			if !info.IsDir() {
+				in.files = append(in.files, arg)
+				continue
+			}
+			err = filepath.WalkDir(arg, func(path string, d fs.DirEntry, err error) error {
 				if err != nil {
+					fail(err)
 					return nil
 				}
 				if !d.IsDir() && isValidFile(path) {
-					files = append(files, path)
+					in.files = append(in.files, path)
 				}
 				return nil
 			})
-		} else {
-			files = append(files, arg)
+			if err != nil {
+				fail(err)
+			}
 		}
 	}
-	return
+	return in, ok
+}
+
+// isURL matches remote targets. Schemes are case-insensitive (RFC 3986).
+func isURL(arg string) bool {
+	lower := strings.ToLower(arg)
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
 }
 
 func isValidFile(path string) bool {
@@ -163,6 +210,40 @@ func processFile(path string, vocab *vocabulary.Vocab) validate.Result {
 	return processReader(f, path, vocab)
 }
 
+func processURL(rawURL string, vocab *vocabulary.Vocab) validate.Result {
+	fail := func(msg string) validate.Result {
+		return validate.Result{File: rawURL, ExtractError: msg}
+	}
+
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		return fail(err.Error())
+	}
+	req.Header.Set("User-Agent", "ldlint/"+version+" (+https://github.com/KevHQ/ldlint)")
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/ld+json;q=0.9,*/*;q=0.8")
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return fail(err.Error())
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fail(fmt.Sprintf("HTTP %s", resp.Status))
+	}
+
+	// One byte past the cap, so an oversized page is reported rather than
+	// truncated: JSON-LD past the cut would otherwise pass as OK.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchBytes+1))
+	if err != nil {
+		return fail(err.Error())
+	}
+	if len(body) > maxFetchBytes {
+		return fail(fmt.Sprintf("page is larger than the %d MiB fetch limit", maxFetchBytes>>20))
+	}
+	return processReader(bytes.NewReader(body), rawURL, vocab)
+}
+
 func processReader(r io.Reader, name string, vocab *vocabulary.Vocab) validate.Result {
 	blocks, err := extract.FromReader(r)
 	if err != nil {
@@ -174,8 +255,12 @@ func processReader(r io.Reader, name string, vocab *vocabulary.Vocab) validate.R
 
 	result := validate.Result{File: name, Schemas: []validate.SchemaResult{}}
 	for _, block := range blocks {
-		results := validate.Blocks(block.Data, vocab)
-		result.Schemas = append(result.Schemas, results...)
+		if block.ParseError != "" {
+			result.Schemas = append(result.Schemas, validate.ParseFailure(
+				fmt.Sprintf("JSON-LD block %d: %s", block.Source, block.ParseError)))
+			continue
+		}
+		result.Schemas = append(result.Schemas, validate.Block(block.Data, vocab))
 	}
 	return result
 }

@@ -3,6 +3,7 @@ package extract
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -10,11 +11,17 @@ import (
 	"golang.org/x/net/html"
 )
 
-// Block represents a single JSON-LD block extracted from a file.
+const ldJSONType = "application/ld+json"
+
+// Block represents a single JSON-LD schema extracted from a file.
 type Block struct {
 	Data json.RawMessage
-	// Index is the 0-based index of this block within the file.
-	Index int
+	// Source indexes the <script> tag (HTML) or document (raw JSON) this came
+	// from. Blocks unwrapped from one @graph share a Source.
+	Source int
+	// ParseError describes why the source block could not be read as JSON-LD.
+	// When set, Data holds the raw text and the block carries no schema.
+	ParseError string
 }
 
 // FromReader extracts JSON-LD blocks from an io.Reader.
@@ -32,59 +39,52 @@ func FromReader(r io.Reader) ([]Block, error) {
 
 	// Detect HTML vs raw JSON by first non-whitespace character
 	if strings.HasPrefix(trimmed, "<") {
-		return fromHTML(data)
+		return fromHTML(data), nil
 	}
-	return fromRawJSON([]byte(trimmed))
+	return expand([]byte(trimmed), 0), nil
 }
 
-// fromHTML uses an HTML tokenizer to extract <script type="application/ld+json"> content.
-func fromHTML(data []byte) ([]Block, error) {
+// fromHTML extracts <script type="application/ld+json"> content. A block that
+// fails to parse is reported alone; the rest of the document is still extracted.
+func fromHTML(data []byte) []Block {
 	tokenizer := html.NewTokenizer(strings.NewReader(string(data)))
 	var blocks []Block
-	idx := 0
+	source, current := 0, 0
 	inLDJSON := false
 
 	for {
-		tt := tokenizer.Next()
-		switch tt {
+		switch tokenizer.Next() {
 		case html.ErrorToken:
-			err := tokenizer.Err()
-			if err == io.EOF {
-				return blocks, nil
-			}
-			return blocks, nil // partial parse is OK
+			return blocks // EOF or malformed tail: keep whatever parsed cleanly
 
 		case html.StartTagToken:
 			tn, hasAttr := tokenizer.TagName()
-			if string(tn) == "script" && hasAttr {
-				isLDJSON := false
-				for {
-					key, val, more := tokenizer.TagAttr()
-					if string(key) == "type" && string(val) == "application/ld+json" {
-						isLDJSON = true
-					}
-					if !more {
-						break
-					}
+			if string(tn) != "script" {
+				continue
+			}
+			inLDJSON = false
+			for hasAttr {
+				key, val, more := tokenizer.TagAttr()
+				if string(key) == "type" && isLDJSONType(string(val)) {
+					inLDJSON = true
 				}
-				inLDJSON = isLDJSON
+				hasAttr = more
+			}
+			if inLDJSON {
+				current = source
+				source++
 			}
 
 		case html.TextToken:
-			if inLDJSON {
-				text := strings.TrimSpace(tokenizer.Token().Data)
-				if text != "" {
-					if !json.Valid([]byte(text)) {
-						return nil, fmt.Errorf("JSON-LD block %d: invalid JSON", idx)
-					}
-					blocks = append(blocks, Block{
-						Data:  json.RawMessage(text),
-						Index: idx,
-					})
-					idx++
-				}
-				inLDJSON = false
+			if !inLDJSON {
+				continue
 			}
+			inLDJSON = false
+			text := strings.TrimSpace(tokenizer.Token().Data)
+			if text == "" {
+				continue
+			}
+			blocks = append(blocks, expand([]byte(text), current)...)
 
 		case html.EndTagToken:
 			inLDJSON = false
@@ -92,42 +92,59 @@ func fromHTML(data []byte) ([]Block, error) {
 	}
 }
 
-// fromRawJSON parses raw JSON-LD input. Supports:
-// - Single object: {"@type": "Thing", ...}
-// - Array: [{"@type": "Thing"}, {"@type": "Person"}]
-// - @graph wrapper: {"@context": "...", "@graph": [...]}
-func fromRawJSON(data []byte) ([]Block, error) {
-	if !json.Valid(data) {
-		return nil, fmt.Errorf("invalid JSON")
+// isLDJSONType matches the script type attribute. MIME types are
+// case-insensitive (RFC 2045) and the value may carry whitespace or parameters.
+func isLDJSONType(val string) bool {
+	if i := strings.IndexByte(val, ';'); i >= 0 {
+		val = val[:i]
+	}
+	return strings.EqualFold(strings.TrimSpace(val), ldJSONType)
+}
+
+// expand turns one raw JSON-LD document into individual schema blocks,
+// unwrapping @graph containers and arrays. Both the HTML and the raw JSON paths
+// go through it, so the same markup validates identically from either source.
+func expand(data []byte, source int) []Block {
+	schema := func() []Block { return []Block{{Data: data, Source: source}} }
+	fail := func(msg string) []Block {
+		return []Block{{Data: data, Source: source, ParseError: msg}}
 	}
 
-	// Try as single object first
+	// Decoding into an object separates the failure modes: a syntax error means
+	// this is not JSON, a type error only means it is not an object.
 	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(data, &obj); err == nil {
-		// Check for @graph
-		if graphRaw, ok := obj["@graph"]; ok {
-			var graphItems []json.RawMessage
-			if err := json.Unmarshal(graphRaw, &graphItems); err == nil {
-				var blocks []Block
-				for i, item := range graphItems {
-					blocks = append(blocks, Block{Data: item, Index: i})
-				}
-				return blocks, nil
-			}
-		}
-		// Single object
-		return []Block{{Data: data, Index: 0}}, nil
+	err := json.Unmarshal(data, &obj)
+	var syntaxErr *json.SyntaxError
+	if errors.As(err, &syntaxErr) {
+		// Also catches input nested past encoding/json's depth limit, which is
+		// what keeps the recursion below from exhausting the stack.
+		return fail(fmt.Sprintf("invalid JSON: %s (at byte %d)", syntaxErr.Error(), syntaxErr.Offset))
 	}
 
-	// Try as array
+	if err == nil {
+		graphRaw, ok := obj["@graph"]
+		if !ok {
+			return schema()
+		}
+		var items []json.RawMessage
+		if err := json.Unmarshal(graphRaw, &items); err != nil {
+			return schema() // @graph present but not an array: validate as-is
+		}
+		return expandAll(items, source)
+	}
+
 	var arr []json.RawMessage
-	if err := json.Unmarshal(data, &arr); err == nil {
-		var blocks []Block
-		for i, item := range arr {
-			blocks = append(blocks, Block{Data: item, Index: i})
-		}
-		return blocks, nil
+	if json.Unmarshal(data, &arr) == nil {
+		return expandAll(arr, source)
 	}
 
-	return nil, fmt.Errorf("JSON-LD input is not an object, array, or @graph wrapper")
+	return fail("JSON-LD must be an object, an array, or an @graph wrapper")
+}
+
+func expandAll(items []json.RawMessage, source int) []Block {
+	var blocks []Block
+	for _, item := range items {
+		blocks = append(blocks, expand(item, source)...)
+	}
+	return blocks
 }

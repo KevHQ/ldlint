@@ -1,2 +1,3 @@
-ldlint
-dist/
+# Anchored: unanchored "ldlint" also matches the cmd/ldlint/ directory.
+/ldlint
+/dist/

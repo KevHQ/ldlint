@@ -13,11 +13,11 @@ import (
 
 // ANSI color codes
 const (
-	reset  = "\033[0m"
-	red    = "\033[31m"
-	green  = "\033[32m"
-	bold = "\033[1m"
-	dim    = "\033[2m"
+	reset = "\033[0m"
+	red   = "\033[31m"
+	green = "\033[32m"
+	bold  = "\033[1m"
+	dim   = "\033[2m"
 )
 
 // Format is the output format type.
@@ -88,7 +88,11 @@ func reportText(w io.Writer, results []validate.Result, color bool, verbose bool
 			totalSchemas++
 			typeName := strings.Join(s.Types, ", ")
 			if typeName == "" {
+				// Without this an unparsed block reads as an issue on the one above.
 				typeName = "(no @type)"
+				if hasParseIssue(s) {
+					typeName = "(unparsed)"
+				}
 			}
 
 			if len(s.Issues) == 0 {
@@ -140,6 +144,15 @@ func reportText(w io.Writer, results []validate.Result, color bool, verbose bool
 	}
 
 	return totalErrors
+}
+
+func hasParseIssue(s validate.SchemaResult) bool {
+	for _, issue := range s.Issues {
+		if issue.Kind == validate.KindParse {
+			return true
+		}
+	}
+	return false
 }
 
 func filePath(path string, color bool) string {

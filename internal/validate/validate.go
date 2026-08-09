@@ -62,32 +62,16 @@ func (r *Result) TotalErrors() int {
 func Block(data json.RawMessage, vocab *vocabulary.Vocab) SchemaResult {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(data, &obj); err != nil {
-		return SchemaResult{
-			Issues: []Issue{{
-				Kind:    KindParse,
-				Message: fmt.Sprintf("invalid JSON object: %v", err),
-			}},
-		}
+		return ParseFailure("JSON-LD must be an object, an array, or an @graph wrapper")
 	}
 
 	return validateObject(obj, vocab, "")
 }
 
-// Blocks validates a JSON-LD block that may be a single object or an array.
-// Returns one SchemaResult per schema found.
-func Blocks(data json.RawMessage, vocab *vocabulary.Vocab) []SchemaResult {
-	// Try as array first
-	var arr []json.RawMessage
-	if err := json.Unmarshal(data, &arr); err == nil {
-		var results []SchemaResult
-		for _, item := range arr {
-			results = append(results, Block(item, vocab))
-		}
-		return results
-	}
-
-	// Single object
-	return []SchemaResult{Block(data, vocab)}
+// ParseFailure builds a result for a JSON-LD block that could not be read,
+// so one malformed block does not discard the blocks around it.
+func ParseFailure(message string) SchemaResult {
+	return SchemaResult{Issues: []Issue{{Kind: KindParse, Message: message}}}
 }
 
 func validateObject(obj map[string]json.RawMessage, vocab *vocabulary.Vocab, path string) SchemaResult {

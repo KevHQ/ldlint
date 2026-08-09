@@ -25,8 +25,14 @@ ldlint dist/
 # Validate specific files
 ldlint index.html schema.json
 
+# Validate a live URL
+ldlint https://example.com/
+
 # Pipe raw JSON-LD from stdin
 echo '{"@type":"TouristTrip","guide":{}}' | ldlint -
+
+# Mix and match
+ldlint dist/ https://example.com/ -
 
 # JSON output for CI
 ldlint --format json dist/
@@ -64,14 +70,14 @@ Read more: [Schema.org mistakes that Google's validator won't catch](https://www
 
 - **PROPERTY** -- known type, invalid property (with "valid on" hint)
 - **TYPE** -- unknown schema.org type
-- **PARSE** -- invalid JSON in a JSON-LD block
-- **EXTRACT** -- HTML extraction failed
+- **PARSE** -- invalid JSON in a JSON-LD block. Reported against that block alone; the rest of the file is still validated
+- **EXTRACT** -- the input itself could not be read (unreadable file, failed fetch, non-200 response)
 
 ## Exit Codes
 
 - `0` -- no errors
 - `1` -- validation errors found
-- `2` -- usage error or vocabulary fetch failure
+- `2` -- usage error, unreadable input path, or vocabulary fetch failure
 
 ## How It Works
 
@@ -94,8 +100,10 @@ Read more: [Schema.org mistakes that Google's validator won't catch](https://www
 
 ## Supported Input
 
-- HTML files (extracts `<script type="application/ld+json">` blocks)
+- HTML files (extracts `<script type="application/ld+json">` blocks, matched case-insensitively)
 - Raw JSON-LD files (`.json`, `.jsonld`)
+- URLs (`http://`, `https://`) -- fetched with a 30s timeout, redirects followed
 - Stdin (`-`)
 - `@type` as string or array of strings
+- `@graph` containers and top-level arrays, unwrapped to one schema each -- from any source
 - Single objects, arrays, or `@graph` wrappers
