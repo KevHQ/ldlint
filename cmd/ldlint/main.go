@@ -19,7 +19,7 @@ import (
 	"github.com/kevhq/ldlint/internal/vocabulary"
 )
 
-var version = "0.1.1"
+var version = "0.2.0"
 
 const (
 	fetchTimeout  = 30 * time.Second
