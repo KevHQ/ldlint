@@ -19,7 +19,7 @@ import (
 	"github.com/kevhq/ldlint/internal/vocabulary"
 )
 
-var version = "0.3.0"
+var version = "0.3.1"
 
 const (
 	fetchTimeout  = 30 * time.Second
@@ -280,7 +280,7 @@ func processReader(r io.Reader, name string, vocab *vocabulary.Vocab) validate.R
 				fmt.Sprintf("JSON-LD block %d: %s", block.Source, block.ParseError)))
 			continue
 		}
-		result.Schemas = append(result.Schemas, validate.Block(block.Data, vocab))
+		result.Schemas = append(result.Schemas, validate.BlockInContext(block.Data, block.Context, vocab))
 	}
 	return result
 }

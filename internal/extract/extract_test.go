@@ -208,3 +208,35 @@ func equalInt(a, b []int) bool {
 	}
 	return true
 }
+
+func TestGraphItemsInheritWrapperContext(t *testing.T) {
+	// An unwrapped @graph entry loses the wrapper's @context unless it is carried
+	// across, and would then be validated against the wrong vocabulary.
+	blocks := blocksFrom(t, `{"@context":"https://example.org/v","@graph":[{"@type":"Widget"},{"@type":"Gadget"}]}`)
+	if len(blocks) != 2 {
+		t.Fatalf("got %d blocks, want 2", len(blocks))
+	}
+	for i, b := range blocks {
+		if string(b.Context) != `"https://example.org/v"` {
+			t.Errorf("block %d Context = %q, want the wrapper's context", i, b.Context)
+		}
+	}
+}
+
+func TestOwnContextBeatsInherited(t *testing.T) {
+	blocks := blocksFrom(t, `{"@context":"https://example.org/v","@graph":[{"@context":"https://schema.org","@type":"Person"}]}`)
+	if len(blocks) != 1 {
+		t.Fatalf("got %d blocks, want 1", len(blocks))
+	}
+	// The block declares its own context, so nothing is inherited.
+	if blocks[0].Context != nil {
+		t.Errorf("Context = %q, want nil when the block declares its own", blocks[0].Context)
+	}
+}
+
+func TestBlockWithoutWrapperHasNoInheritedContext(t *testing.T) {
+	blocks := blocksFrom(t, `{"@context":"https://schema.org","@type":"Person"}`)
+	if len(blocks) != 1 || blocks[0].Context != nil {
+		t.Errorf("want one block with no inherited context, got %+v", blocks)
+	}
+}

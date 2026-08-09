@@ -18,6 +18,7 @@ const (
 	KindType       ErrorKind = "TYPE"
 	KindProperty   ErrorKind = "PROPERTY"
 	KindSuperseded ErrorKind = "SUPERSEDED"
+	KindContext    ErrorKind = "CONTEXT"
 )
 
 // Severity separates markup that is wrong from markup that still works but has
@@ -27,14 +28,19 @@ type Severity string
 const (
 	SeverityError   Severity = "error"
 	SeverityWarning Severity = "warning"
+	SeverityInfo    Severity = "info"
 )
 
 // Severity reports how a kind of issue should be treated.
 func (k ErrorKind) Severity() Severity {
-	if k == KindSuperseded {
+	switch k {
+	case KindSuperseded:
 		return SeverityWarning
+	case KindContext:
+		return SeverityInfo
+	default:
+		return SeverityError
 	}
-	return SeverityError
 }
 
 // Issue represents a single validation problem.
@@ -76,7 +82,9 @@ func (r *Result) TotalErrors() int {
 	}
 	for _, s := range r.Schemas {
 		for _, issue := range s.Issues {
-			if issue.Severity != SeverityWarning {
+			switch issue.Severity {
+			case SeverityWarning, SeverityInfo:
+			default:
 				n++
 			}
 		}
@@ -86,10 +94,24 @@ func (r *Result) TotalErrors() int {
 
 // TotalWarnings returns the count of warnings across all schemas.
 func (r *Result) TotalWarnings() int {
+	return r.countSeverity(SeverityWarning)
+}
+
+// TotalInfo returns the count of informational notes across all schemas.
+func (r *Result) TotalInfo() int {
+	return r.countSeverity(SeverityInfo)
+}
+
+// TotalIssues returns everything reported, at any severity.
+func (r *Result) TotalIssues() int {
+	return r.TotalErrors() + r.TotalWarnings() + r.TotalInfo()
+}
+
+func (r *Result) countSeverity(want Severity) int {
 	n := 0
 	for _, s := range r.Schemas {
 		for _, issue := range s.Issues {
-			if issue.Severity == SeverityWarning {
+			if issue.Severity == want {
 				n++
 			}
 		}
@@ -97,19 +119,20 @@ func (r *Result) TotalWarnings() int {
 	return n
 }
 
-// TotalIssues returns errors and warnings together.
-func (r *Result) TotalIssues() int {
-	return r.TotalErrors() + r.TotalWarnings()
-}
-
 // Block validates a single JSON-LD block against the vocabulary.
 func Block(data json.RawMessage, vocab *vocabulary.Vocab) SchemaResult {
+	return BlockInContext(data, nil, vocab)
+}
+
+// BlockInContext validates a block that inherits an @context from the wrapper it
+// was unwrapped from. contextRaw is ignored when the block declares its own.
+func BlockInContext(data, contextRaw json.RawMessage, vocab *vocabulary.Vocab) SchemaResult {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(data, &obj); err != nil {
 		return ParseFailure("JSON-LD must be an object, an array, or an @graph wrapper")
 	}
 
-	return validateObject(obj, vocab, "")
+	return validateObject(obj, vocab, "", parseContext(contextRaw, nil))
 }
 
 // ParseFailure builds a result for a JSON-LD block that could not be read,
@@ -122,7 +145,8 @@ func ParseFailure(message string) SchemaResult {
 	}}}
 }
 
-func validateObject(obj map[string]json.RawMessage, vocab *vocabulary.Vocab, path string) SchemaResult {
+func validateObject(obj map[string]json.RawMessage, vocab *vocabulary.Vocab, path string, ctx *jsonldContext) SchemaResult {
+	ctx = parseContext(obj["@context"], ctx)
 	types := extractTypes(obj)
 	result := SchemaResult{Types: types}
 
@@ -131,8 +155,35 @@ func validateObject(obj map[string]json.RawMessage, vocab *vocabulary.Vocab, pat
 		return result
 	}
 
+	// Terms from another vocabulary are outside schema.org's jurisdiction.
+	// Say so rather than reporting every one of them as invented.
+	judge := ctx.schemaOrg
+	// Note it where the context enters -- the block root, or a nested node that
+	// declares its own. Inherited contexts would otherwise repeat at every level,
+	// and a nested node switching vocabulary would go unmentioned.
+	declaredHere := len(obj["@context"]) > 0
+	if !judge && (path == "" || declaredHere) {
+		result.Issues = append(result.Issues, Issue{
+			Kind:     KindContext,
+			Severity: KindContext.Severity(),
+			TypeName: strings.Join(types, ", "),
+			Message:  fmt.Sprintf("@context is %s, so schema.org validation does not apply", ctx.describe()),
+			Path:     path,
+		})
+	}
+
+	// Types the vocabulary can speak to, with any schema.org prefix resolved.
+	var checkTypes []string
+	if judge {
+		for _, t := range types {
+			if name, ok := ctx.resolve(t); ok {
+				checkTypes = append(checkTypes, name)
+			}
+		}
+	}
+
 	// Check all types are known
-	for _, t := range types {
+	for _, t := range checkTypes {
 		if !vocab.IsKnownType(t) {
 			result.Issues = append(result.Issues, Issue{
 				Kind:     KindType,
@@ -163,18 +214,26 @@ func validateObject(obj map[string]json.RawMessage, vocab *vocabulary.Vocab, pat
 		result.Properties++
 		result.PropertyNames = append(result.PropertyNames, key)
 
+		name, judgeTerm := key, judge
+		if judge {
+			name, judgeTerm = ctx.resolve(key)
+		}
+
 		valid := false
-		for _, t := range types {
-			if vocab.IsValidProperty(t, key) {
+		for _, t := range checkTypes {
+			if vocab.IsValidProperty(t, name) {
 				valid = true
 				break
 			}
 		}
 
 		switch {
-		case !valid && anyTypeKnown(types, vocab):
-			ancestors := collectAncestors(types, vocab)
-			domains := vocab.DomainsOf(key)
+		case !judgeTerm:
+			// Defined by the context itself, or drawn from another vocabulary.
+
+		case !valid && anyTypeKnown(checkTypes, vocab):
+			ancestors := collectAncestors(checkTypes, vocab)
+			domains := vocab.DomainsOf(name)
 
 			result.Issues = append(result.Issues, Issue{
 				Kind:      KindProperty,
@@ -189,13 +248,13 @@ func validateObject(obj map[string]json.RawMessage, vocab *vocabulary.Vocab, pat
 
 		case valid:
 			// The property works, but schema.org names a successor for it.
-			if replacement, ok := vocab.SupersededProperty(key); ok {
+			if replacement, ok := vocab.SupersededProperty(name); ok {
 				result.Issues = append(result.Issues, Issue{
 					Kind:       KindSuperseded,
 					Severity:   KindSuperseded.Severity(),
 					TypeName:   strings.Join(types, ", "),
 					Property:   key,
-					Message:    fmt.Sprintf("%q is superseded by %q", key, replacement),
+					Message:    fmt.Sprintf("%q is superseded by %q", name, replacement),
 					ReplacedBy: replacement,
 					Path:       propertyPath(path, key),
 				})
@@ -203,19 +262,19 @@ func validateObject(obj map[string]json.RawMessage, vocab *vocabulary.Vocab, pat
 		}
 
 		// Recurse into nested objects
-		recurseIntoValue(val, vocab, propertyPath(path, key), &result)
+		recurseIntoValue(val, vocab, propertyPath(path, key), &result, ctx)
 	}
 
 	sort.Strings(result.PropertyNames)
 	return result
 }
 
-func recurseIntoValue(val json.RawMessage, vocab *vocabulary.Vocab, path string, parent *SchemaResult) {
+func recurseIntoValue(val json.RawMessage, vocab *vocabulary.Vocab, path string, parent *SchemaResult, ctx *jsonldContext) {
 	// Try as object
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(val, &obj); err == nil {
 		if _, hasType := obj["@type"]; hasType {
-			nested := validateObject(obj, vocab, path)
+			nested := validateObject(obj, vocab, path, ctx)
 			parent.Issues = append(parent.Issues, nested.Issues...)
 		}
 		return
@@ -228,7 +287,7 @@ func recurseIntoValue(val json.RawMessage, vocab *vocabulary.Vocab, path string,
 			var itemObj map[string]json.RawMessage
 			if err := json.Unmarshal(item, &itemObj); err == nil {
 				if _, hasType := itemObj["@type"]; hasType {
-					nested := validateObject(itemObj, vocab, itemPath)
+					nested := validateObject(itemObj, vocab, itemPath, ctx)
 					parent.Issues = append(parent.Issues, nested.Issues...)
 				}
 			}

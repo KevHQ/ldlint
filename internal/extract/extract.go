@@ -19,6 +19,10 @@ type Block struct {
 	// Source indexes the <script> tag (HTML) or document (raw JSON) this came
 	// from. Blocks unwrapped from one @graph share a Source.
 	Source int
+	// Context carries the wrapper's @context when this block declares none of
+	// its own, so an unwrapped @graph entry keeps the vocabulary it was written
+	// against.
+	Context json.RawMessage
 	// ParseError describes why the source block could not be read as JSON-LD.
 	// When set, Data holds the raw text and the block carries no schema.
 	ParseError string
@@ -41,7 +45,7 @@ func FromReader(r io.Reader) ([]Block, error) {
 	if strings.HasPrefix(trimmed, "<") {
 		return fromHTML(data), nil
 	}
-	return expand([]byte(trimmed), 0), nil
+	return expand([]byte(trimmed), 0, nil), nil
 }
 
 // fromHTML extracts <script type="application/ld+json"> content. A block that
@@ -84,7 +88,7 @@ func fromHTML(data []byte) []Block {
 			if text == "" {
 				continue
 			}
-			blocks = append(blocks, expand([]byte(text), current)...)
+			blocks = append(blocks, expand([]byte(text), current, nil)...)
 
 		case html.EndTagToken:
 			inLDJSON = false
@@ -104,8 +108,7 @@ func isLDJSONType(val string) bool {
 // expand turns one raw JSON-LD document into individual schema blocks,
 // unwrapping @graph containers and arrays. Both the HTML and the raw JSON paths
 // go through it, so the same markup validates identically from either source.
-func expand(data []byte, source int) []Block {
-	schema := func() []Block { return []Block{{Data: data, Source: source}} }
+func expand(data []byte, source int, inherited json.RawMessage) []Block {
 	fail := func(msg string) []Block {
 		return []Block{{Data: data, Source: source, ParseError: msg}}
 	}
@@ -122,6 +125,19 @@ func expand(data []byte, source int) []Block {
 	}
 
 	if err == nil {
+		own := obj["@context"]
+		context := own
+		if len(context) == 0 {
+			context = inherited
+		}
+		schema := func() []Block {
+			b := Block{Data: data, Source: source}
+			if len(own) == 0 {
+				b.Context = inherited
+			}
+			return []Block{b}
+		}
+
 		graphRaw, ok := obj["@graph"]
 		if !ok {
 			return schema()
@@ -130,21 +146,21 @@ func expand(data []byte, source int) []Block {
 		if err := json.Unmarshal(graphRaw, &items); err != nil {
 			return schema() // @graph present but not an array: validate as-is
 		}
-		return expandAll(items, source)
+		return expandAll(items, source, context)
 	}
 
 	var arr []json.RawMessage
 	if json.Unmarshal(data, &arr) == nil {
-		return expandAll(arr, source)
+		return expandAll(arr, source, inherited)
 	}
 
 	return fail("JSON-LD must be an object, an array, or an @graph wrapper")
 }
 
-func expandAll(items []json.RawMessage, source int) []Block {
+func expandAll(items []json.RawMessage, source int, inherited json.RawMessage) []Block {
 	var blocks []Block
 	for _, item := range items {
-		blocks = append(blocks, expand(item, source)...)
+		blocks = append(blocks, expand(item, source, inherited)...)
 	}
 	return blocks
 }

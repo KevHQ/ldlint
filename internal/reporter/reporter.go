@@ -17,6 +17,7 @@ const (
 	red    = "\033[31m"
 	green  = "\033[32m"
 	yellow = "\033[33m"
+	cyan   = "\033[36m"
 	bold   = "\033[1m"
 	dim    = "\033[2m"
 )
@@ -43,7 +44,7 @@ type Options struct {
 // totals are counted before anything is suppressed, so the summary reports what
 // was scanned rather than what happened to be printed.
 type totals struct {
-	files, schemas, errors, warnings int
+	files, schemas, errors, warnings, info int
 }
 
 func tally(results []validate.Result) totals {
@@ -52,6 +53,7 @@ func tally(results []validate.Result) totals {
 		t.schemas += len(r.Schemas)
 		t.errors += r.TotalErrors()
 		t.warnings += r.TotalWarnings()
+		t.info += r.TotalInfo()
 	}
 	return t
 }
@@ -76,6 +78,7 @@ func reportJSON(w io.Writer, results []validate.Result, t totals, opts Options) 
 		TotalSchemas  int               `json:"totalSchemas"`
 		TotalErrors   int               `json:"totalErrors"`
 		TotalWarnings int               `json:"totalWarnings"`
+		TotalInfo     int               `json:"totalInfo"`
 		Elapsed       string            `json:"elapsed"`
 	}{
 		Results:       results,
@@ -83,6 +86,7 @@ func reportJSON(w io.Writer, results []validate.Result, t totals, opts Options) 
 		TotalSchemas:  t.schemas,
 		TotalErrors:   t.errors,
 		TotalWarnings: t.warnings,
+		TotalInfo:     t.info,
 		Elapsed:       fmt.Sprintf("%.2fs", opts.Elapsed.Seconds()),
 	}
 	enc := json.NewEncoder(w)
@@ -182,6 +186,9 @@ func reportText(w io.Writer, results []validate.Result, t totals, opts Options) 
 	if t.warnings > 0 {
 		summary += fmt.Sprintf(", %d %s", t.warnings, plural(t.warnings, "warning", "warnings"))
 	}
+	if t.info > 0 {
+		summary += fmt.Sprintf(", %d %s", t.info, plural(t.info, "note", "notes"))
+	}
 	summary += fmt.Sprintf(" (%.2fs)", opts.Elapsed.Seconds())
 	if t.errors == 0 {
 		fmt.Fprintf(w, "%s\n", greenText(summary, color))
@@ -210,8 +217,11 @@ func filePath(path string, color bool) string {
 
 func issueTag(severity validate.Severity, kind string, color bool) string {
 	label, c := "ERROR", red
-	if severity == validate.SeverityWarning {
+	switch severity {
+	case validate.SeverityWarning:
 		label, c = "WARN", yellow
+	case validate.SeverityInfo:
+		label, c = "INFO", cyan
 	}
 	tag := fmt.Sprintf("%-5s  %s", label, kind)
 	if color {
