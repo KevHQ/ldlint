@@ -29,23 +29,45 @@ const (
 	FormatJSON Format = "json"
 )
 
-// Report writes validation results to the writer.
-func Report(w io.Writer, results []validate.Result, format Format, useColor bool, verbose bool, elapsed time.Duration) int {
-	if format == FormatJSON {
-		return reportJSON(w, results, elapsed)
-	}
-	return reportText(w, results, useColor, verbose, elapsed)
+// Options controls how results are rendered.
+type Options struct {
+	Format  Format
+	Color   bool
+	Verbose bool
+	// Quiet suppresses schemas with no issues. It never changes the totals:
+	// they are always counted over everything that was scanned.
+	Quiet   bool
+	Elapsed time.Duration
 }
 
-func reportJSON(w io.Writer, results []validate.Result, elapsed time.Duration) int {
-	totalFiles := len(results)
-	totalSchemas := 0
-	totalErrors := 0
-	totalWarnings := 0
+// totals are counted before anything is suppressed, so the summary reports what
+// was scanned rather than what happened to be printed.
+type totals struct {
+	files, schemas, errors, warnings int
+}
+
+func tally(results []validate.Result) totals {
+	t := totals{files: len(results)}
 	for _, r := range results {
-		totalErrors += r.TotalErrors()
-		totalWarnings += r.TotalWarnings()
-		totalSchemas += len(r.Schemas)
+		t.schemas += len(r.Schemas)
+		t.errors += r.TotalErrors()
+		t.warnings += r.TotalWarnings()
+	}
+	return t
+}
+
+// Report writes validation results to the writer and returns the error count.
+func Report(w io.Writer, results []validate.Result, opts Options) int {
+	t := tally(results)
+	if opts.Format == FormatJSON {
+		return reportJSON(w, results, t, opts)
+	}
+	return reportText(w, results, t, opts)
+}
+
+func reportJSON(w io.Writer, results []validate.Result, t totals, opts Options) int {
+	if opts.Quiet {
+		results = withIssuesOnly(results)
 	}
 
 	output := struct {
@@ -57,30 +79,47 @@ func reportJSON(w io.Writer, results []validate.Result, elapsed time.Duration) i
 		Elapsed       string            `json:"elapsed"`
 	}{
 		Results:       results,
-		TotalFiles:    totalFiles,
-		TotalSchemas:  totalSchemas,
-		TotalErrors:   totalErrors,
-		TotalWarnings: totalWarnings,
-		Elapsed:       fmt.Sprintf("%.2fs", elapsed.Seconds()),
+		TotalFiles:    t.files,
+		TotalSchemas:  t.schemas,
+		TotalErrors:   t.errors,
+		TotalWarnings: t.warnings,
+		Elapsed:       fmt.Sprintf("%.2fs", opts.Elapsed.Seconds()),
 	}
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(output)
 
-	return totalErrors
+	return t.errors
 }
 
-func reportText(w io.Writer, results []validate.Result, color bool, verbose bool, elapsed time.Duration) int {
-	totalFiles := len(results)
-	totalSchemas := 0
-	totalErrors := 0
-	totalWarnings := 0
+// withIssuesOnly keeps just the results and schemas that have something to say.
+func withIssuesOnly(results []validate.Result) []validate.Result {
+	filtered := make([]validate.Result, 0, len(results))
+	for _, r := range results {
+		if r.TotalIssues() == 0 {
+			continue
+		}
+		kept := validate.Result{File: r.File, ExtractError: r.ExtractError, Schemas: []validate.SchemaResult{}}
+		for _, s := range r.Schemas {
+			if len(s.Issues) > 0 {
+				kept.Schemas = append(kept.Schemas, s)
+			}
+		}
+		filtered = append(filtered, kept)
+	}
+	return filtered
+}
+
+func reportText(w io.Writer, results []validate.Result, t totals, opts Options) int {
+	color, verbose := opts.Color, opts.Verbose
+	if opts.Quiet {
+		results = withIssuesOnly(results)
+	}
 
 	for _, r := range results {
 		if r.ExtractError != "" {
 			fmt.Fprintf(w, "%s\n", filePath(r.File, color))
 			fmt.Fprintf(w, "  %s %s\n", issueTag(validate.SeverityError, "EXTRACT", color), r.ExtractError)
-			totalErrors++
 			continue
 		}
 
@@ -91,7 +130,6 @@ func reportText(w io.Writer, results []validate.Result, color bool, verbose bool
 		fmt.Fprintf(w, "%s\n", filePath(r.File, color))
 
 		for _, s := range r.Schemas {
-			totalSchemas++
 			typeName := strings.Join(s.Types, ", ")
 			if typeName == "" {
 				// Without this an unparsed block reads as an issue on the one above.
@@ -113,11 +151,6 @@ func reportText(w io.Writer, results []validate.Result, color bool, verbose bool
 
 			fmt.Fprintf(w, "  %s\n", typeName)
 			for _, issue := range s.Issues {
-				if issue.Severity == validate.SeverityWarning {
-					totalWarnings++
-				} else {
-					totalErrors++
-				}
 				tag := issueTag(issue.Severity, string(issue.Kind), color)
 				fmt.Fprintf(w, "    %s  %s\n", tag, issue.Message)
 
@@ -143,20 +176,20 @@ func reportText(w io.Writer, results []validate.Result, color bool, verbose bool
 
 	// Summary
 	summary := fmt.Sprintf("%d %s, %d %s, %d %s",
-		totalFiles, plural(totalFiles, "file", "files"),
-		totalSchemas, plural(totalSchemas, "schema", "schemas"),
-		totalErrors, plural(totalErrors, "error", "errors"))
-	if totalWarnings > 0 {
-		summary += fmt.Sprintf(", %d %s", totalWarnings, plural(totalWarnings, "warning", "warnings"))
+		t.files, plural(t.files, "file", "files"),
+		t.schemas, plural(t.schemas, "schema", "schemas"),
+		t.errors, plural(t.errors, "error", "errors"))
+	if t.warnings > 0 {
+		summary += fmt.Sprintf(", %d %s", t.warnings, plural(t.warnings, "warning", "warnings"))
 	}
-	summary += fmt.Sprintf(" (%.2fs)", elapsed.Seconds())
-	if totalErrors == 0 {
+	summary += fmt.Sprintf(" (%.2fs)", opts.Elapsed.Seconds())
+	if t.errors == 0 {
 		fmt.Fprintf(w, "%s\n", greenText(summary, color))
 	} else {
 		fmt.Fprintf(w, "%s\n", redText(summary, color))
 	}
 
-	return totalErrors
+	return t.errors
 }
 
 func hasParseIssue(s validate.SchemaResult) bool {

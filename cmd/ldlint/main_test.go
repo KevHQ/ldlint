@@ -184,3 +184,36 @@ func TestProcessFileReportsBadBlockInPlace(t *testing.T) {
 		t.Errorf("TotalErrors = %d, want 1", got.TotalErrors())
 	}
 }
+
+func TestCollectInputsDeduplicates(t *testing.T) {
+	// "ldlint dist/ dist/index.html" used to validate the file twice and double
+	// its errors in the summary.
+	dir := t.TempDir()
+	page := filepath.Join(dir, "a.html")
+	if err := os.WriteFile(page, []byte("<html></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"same file twice", []string{page, page}},
+		{"directory and a file inside it", []string{dir, page}},
+		{"file then directory", []string{page, dir}},
+	}
+	for _, c := range cases {
+		in, ok := collectInputs(c.args)
+		if !ok {
+			t.Fatalf("%s: ok = false", c.name)
+		}
+		if len(in.files) != 1 {
+			t.Errorf("%s: files = %v, want 1 entry", c.name, in.files)
+		}
+	}
+
+	in, _ := collectInputs([]string{"https://example.com", "https://example.com"})
+	if len(in.urls) != 1 {
+		t.Errorf("urls = %v, want 1 entry", in.urls)
+	}
+}

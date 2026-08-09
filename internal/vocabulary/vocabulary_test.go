@@ -130,3 +130,11 @@ func TestSupersededTerms(t *testing.T) {
 		t.Error("serviceArea should still be a valid property on Organization")
 	}
 }
+
+func TestFetchClientHasTimeout(t *testing.T) {
+	// A bare http.Get has no timeout, so a stalled schema.org connection would
+	// hang ldlint forever instead of falling back to the cache.
+	if httpClient.Timeout <= 0 {
+		t.Error("vocabulary fetch client has no timeout")
+	}
+}

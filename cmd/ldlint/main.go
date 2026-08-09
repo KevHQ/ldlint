@@ -19,7 +19,7 @@ import (
 	"github.com/kevhq/ldlint/internal/vocabulary"
 )
 
-var version = "0.2.0"
+var version = "0.3.0"
 
 const (
 	fetchTimeout  = 30 * time.Second
@@ -104,11 +104,6 @@ func main() {
 		results = append(results, r)
 	}
 
-	// Filter quiet mode
-	if *quiet {
-		results = filterErrorsOnly(results)
-	}
-
 	// Detect color support
 	useColor := !*noColor && isTerminal()
 
@@ -124,8 +119,13 @@ func main() {
 		os.Exit(2)
 	}
 
-	elapsed := time.Since(start)
-	totalErrors := reporter.Report(os.Stdout, results, outFormat, useColor, *verbose, elapsed)
+	totalErrors := reporter.Report(os.Stdout, results, reporter.Options{
+		Format:  outFormat,
+		Color:   useColor,
+		Verbose: *verbose,
+		Quiet:   *quiet,
+		Elapsed: time.Since(start),
+	})
 
 	// Outranks validation findings: exiting 0 would let a mistyped path pass CI.
 	if !inputsOK {
@@ -151,13 +151,33 @@ func collectInputs(args []string) (in inputs, ok bool) {
 		ok = false
 	}
 
+	// "ldlint dist/ dist/index.html" names the same file twice, which would
+	// otherwise be validated twice and double its errors in the summary. Paths
+	// are keyed by their resolved form but reported as the user wrote them.
+	seenFiles := make(map[string]bool)
+	addFile := func(path string) {
+		key := path
+		if abs, err := filepath.Abs(path); err == nil {
+			key = abs
+		}
+		if seenFiles[key] {
+			return
+		}
+		seenFiles[key] = true
+		in.files = append(in.files, path)
+	}
+	seenURLs := make(map[string]bool)
+
 	for _, arg := range args {
 		switch {
 		case arg == "-":
 			in.stdin = true
 
 		case isURL(arg):
-			in.urls = append(in.urls, arg)
+			if !seenURLs[arg] {
+				seenURLs[arg] = true
+				in.urls = append(in.urls, arg)
+			}
 
 		default:
 			info, err := os.Stat(arg)
@@ -166,7 +186,7 @@ func collectInputs(args []string) (in inputs, ok bool) {
 				continue
 			}
 			if !info.IsDir() {
-				in.files = append(in.files, arg)
+				addFile(arg)
 				continue
 			}
 			err = filepath.WalkDir(arg, func(path string, d fs.DirEntry, err error) error {
@@ -175,7 +195,7 @@ func collectInputs(args []string) (in inputs, ok bool) {
 					return nil
 				}
 				if !d.IsDir() && isValidFile(path) {
-					in.files = append(in.files, path)
+					addFile(path)
 				}
 				return nil
 			})
@@ -263,22 +283,6 @@ func processReader(r io.Reader, name string, vocab *vocabulary.Vocab) validate.R
 		result.Schemas = append(result.Schemas, validate.Block(block.Data, vocab))
 	}
 	return result
-}
-
-func filterErrorsOnly(results []validate.Result) []validate.Result {
-	var filtered []validate.Result
-	for _, r := range results {
-		if r.TotalIssues() > 0 {
-			fr := validate.Result{File: r.File, ExtractError: r.ExtractError}
-			for _, s := range r.Schemas {
-				if len(s.Issues) > 0 {
-					fr.Schemas = append(fr.Schemas, s)
-				}
-			}
-			filtered = append(filtered, fr)
-		}
-	}
-	return filtered
 }
 
 func isTerminal() bool {

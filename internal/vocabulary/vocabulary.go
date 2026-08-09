@@ -17,7 +17,12 @@ const (
 	cacheTTL  = 7 * 24 * time.Hour
 	cacheFile = "vocabulary.jsonld"
 	metaFile  = "cache-meta.json"
+	// fetchTimeout bounds the whole request. Without it a stalled connection
+	// hangs ldlint indefinitely rather than falling back to the cache.
+	fetchTimeout = 30 * time.Second
 )
+
+var httpClient = &http.Client{Timeout: fetchTimeout}
 
 // Vocab holds the parsed schema.org vocabulary lookups.
 type Vocab struct {
@@ -153,7 +158,7 @@ func isCacheFresh(metaPath string) bool {
 }
 
 func fetch() ([]byte, error) {
-	resp, err := http.Get(vocabURL)
+	resp, err := httpClient.Get(vocabURL)
 	if err != nil {
 		return nil, err
 	}
