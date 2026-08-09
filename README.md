@@ -69,13 +69,16 @@ Read more: [Schema.org mistakes that Google's validator won't catch](https://www
 ## Error Categories
 
 - **PROPERTY** -- known type, invalid property (with "valid on" hint)
+- **SUPERSEDED** -- *warning*: the term still works, but schema.org names a replacement (e.g. `serviceArea` -> `areaServed`)
 - **TYPE** -- unknown schema.org type
 - **PARSE** -- invalid JSON in a JSON-LD block. Reported against that block alone; the rest of the file is still validated
 - **EXTRACT** -- the input itself could not be read (unreadable file, failed fetch, non-200 response)
 
+Warnings are reported but never affect the exit code.
+
 ## Exit Codes
 
-- `0` -- no errors
+- `0` -- no errors (warnings may still be present)
 - `1` -- validation errors found
 - `2` -- usage error, unreadable input path, or vocabulary fetch failure
 
@@ -85,6 +88,7 @@ Read more: [Schema.org mistakes that Google's validator won't catch](https://www
 2. Builds a type hierarchy from `rdfs:subClassOf` and property domains from `schema:domainIncludes`
 3. Extracts JSON-LD blocks from HTML using an HTML parser (not regex)
 4. Validates each property against the type and all its ancestors
+5. Flags terms marked `schema:supersededBy` and names their replacement
 
 ## Flags
 
@@ -92,7 +96,7 @@ Read more: [Schema.org mistakes that Google's validator won't catch](https://www
 |------|-------------|
 | `--explain <Type>` | Show valid properties and ancestors for a type |
 | `--format text\|json` | Output format (default: text) |
-| `--quiet` | Only show schemas with errors |
+| `--quiet` | Only show schemas with errors or warnings |
 | `--verbose` | Show property names for each schema |
 | `--no-color` | Disable colored output |
 | `--refresh` | Force refresh of cached vocabulary |

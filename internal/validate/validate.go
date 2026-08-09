@@ -14,20 +14,41 @@ import (
 type ErrorKind string
 
 const (
-	KindParse    ErrorKind = "PARSE"
-	KindType     ErrorKind = "TYPE"
-	KindProperty ErrorKind = "PROPERTY"
+	KindParse      ErrorKind = "PARSE"
+	KindType       ErrorKind = "TYPE"
+	KindProperty   ErrorKind = "PROPERTY"
+	KindSuperseded ErrorKind = "SUPERSEDED"
 )
+
+// Severity separates markup that is wrong from markup that still works but has
+// been deprecated. Only errors affect the exit code.
+type Severity string
+
+const (
+	SeverityError   Severity = "error"
+	SeverityWarning Severity = "warning"
+)
+
+// Severity reports how a kind of issue should be treated.
+func (k ErrorKind) Severity() Severity {
+	if k == KindSuperseded {
+		return SeverityWarning
+	}
+	return SeverityError
+}
 
 // Issue represents a single validation problem.
 type Issue struct {
 	Kind      ErrorKind `json:"kind"`
+	Severity  Severity  `json:"severity"`
 	TypeName  string    `json:"type,omitempty"`
 	Property  string    `json:"property,omitempty"`
 	Message   string    `json:"message"`
 	Ancestors []string  `json:"ancestors,omitempty"`
 	ValidOn   []string  `json:"validOn,omitempty"`
 	Path      string    `json:"path,omitempty"`
+	// ReplacedBy names the term that supersedes this one, for SUPERSEDED issues.
+	ReplacedBy string `json:"replacedBy,omitempty"`
 }
 
 // SchemaResult holds the validation result for a single JSON-LD schema block.
@@ -46,16 +67,39 @@ type Result struct {
 	ExtractError string `json:"extractError,omitempty"`
 }
 
-// TotalErrors returns the count of errors across all schemas.
+// TotalErrors returns the count of errors across all schemas. Warnings are
+// excluded so deprecated-but-working markup does not fail a build.
 func (r *Result) TotalErrors() int {
 	n := 0
 	if r.ExtractError != "" {
 		n++
 	}
 	for _, s := range r.Schemas {
-		n += len(s.Issues)
+		for _, issue := range s.Issues {
+			if issue.Severity != SeverityWarning {
+				n++
+			}
+		}
 	}
 	return n
+}
+
+// TotalWarnings returns the count of warnings across all schemas.
+func (r *Result) TotalWarnings() int {
+	n := 0
+	for _, s := range r.Schemas {
+		for _, issue := range s.Issues {
+			if issue.Severity == SeverityWarning {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// TotalIssues returns errors and warnings together.
+func (r *Result) TotalIssues() int {
+	return r.TotalErrors() + r.TotalWarnings()
 }
 
 // Block validates a single JSON-LD block against the vocabulary.
@@ -71,7 +115,11 @@ func Block(data json.RawMessage, vocab *vocabulary.Vocab) SchemaResult {
 // ParseFailure builds a result for a JSON-LD block that could not be read,
 // so one malformed block does not discard the blocks around it.
 func ParseFailure(message string) SchemaResult {
-	return SchemaResult{Issues: []Issue{{Kind: KindParse, Message: message}}}
+	return SchemaResult{Issues: []Issue{{
+		Kind:     KindParse,
+		Severity: KindParse.Severity(),
+		Message:  message,
+	}}}
 }
 
 func validateObject(obj map[string]json.RawMessage, vocab *vocabulary.Vocab, path string) SchemaResult {
@@ -88,9 +136,21 @@ func validateObject(obj map[string]json.RawMessage, vocab *vocabulary.Vocab, pat
 		if !vocab.IsKnownType(t) {
 			result.Issues = append(result.Issues, Issue{
 				Kind:     KindType,
+				Severity: KindType.Severity(),
 				TypeName: t,
 				Message:  fmt.Sprintf("%q is not a known schema.org type", t),
 				Path:     path,
+			})
+			continue
+		}
+		if replacement, ok := vocab.SupersededType(t); ok {
+			result.Issues = append(result.Issues, Issue{
+				Kind:       KindSuperseded,
+				Severity:   KindSuperseded.Severity(),
+				TypeName:   t,
+				Message:    fmt.Sprintf("%q is superseded by %q", t, replacement),
+				ReplacedBy: replacement,
+				Path:       path,
 			})
 		}
 	}
@@ -111,12 +171,14 @@ func validateObject(obj map[string]json.RawMessage, vocab *vocabulary.Vocab, pat
 			}
 		}
 
-		if !valid && anyTypeKnown(types, vocab) {
+		switch {
+		case !valid && anyTypeKnown(types, vocab):
 			ancestors := collectAncestors(types, vocab)
 			domains := vocab.DomainsOf(key)
 
 			result.Issues = append(result.Issues, Issue{
 				Kind:      KindProperty,
+				Severity:  KindProperty.Severity(),
 				TypeName:  strings.Join(types, ", "),
 				Property:  key,
 				Message:   fmt.Sprintf("%q is not valid on %s", key, strings.Join(types, ", ")),
@@ -124,6 +186,20 @@ func validateObject(obj map[string]json.RawMessage, vocab *vocabulary.Vocab, pat
 				ValidOn:   limitSlice(domains, 5),
 				Path:      propertyPath(path, key),
 			})
+
+		case valid:
+			// The property works, but schema.org names a successor for it.
+			if replacement, ok := vocab.SupersededProperty(key); ok {
+				result.Issues = append(result.Issues, Issue{
+					Kind:       KindSuperseded,
+					Severity:   KindSuperseded.Severity(),
+					TypeName:   strings.Join(types, ", "),
+					Property:   key,
+					Message:    fmt.Sprintf("%q is superseded by %q", key, replacement),
+					ReplacedBy: replacement,
+					Path:       propertyPath(path, key),
+				})
+			}
 		}
 
 		// Recurse into nested objects

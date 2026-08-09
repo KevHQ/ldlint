@@ -101,3 +101,32 @@ func TestPropertyDomains(t *testing.T) {
 		t.Error("expected 'name' to be in domain of Thing")
 	}
 }
+
+func TestSupersededTerms(t *testing.T) {
+	vocab := loadTestVocab(t)
+
+	if got, ok := vocab.SupersededProperty("serviceArea"); !ok || got != "areaServed" {
+		t.Errorf("SupersededProperty(serviceArea) = %q, %v; want areaServed, true", got, ok)
+	}
+	if got, ok := vocab.SupersededType("Code"); !ok || got != "SoftwareSourceCode" {
+		t.Errorf("SupersededType(Code) = %q, %v; want SoftwareSourceCode, true", got, ok)
+	}
+	if _, ok := vocab.SupersededProperty("name"); ok {
+		t.Error("'name' is current and must not be reported as superseded")
+	}
+	if _, ok := vocab.SupersededType("Person"); ok {
+		t.Error("'Person' is current and must not be reported as superseded")
+	}
+	// Season is superseded as both a type and a property, which is why the two
+	// are tracked separately.
+	if _, ok := vocab.SupersededType("Season"); !ok {
+		t.Error("expected the Season type to be superseded")
+	}
+	if _, ok := vocab.SupersededProperty("season"); !ok {
+		t.Error("expected the season property to be superseded")
+	}
+	// A superseded property is still valid markup.
+	if !vocab.IsValidProperty("Organization", "serviceArea") {
+		t.Error("serviceArea should still be a valid property on Organization")
+	}
+}

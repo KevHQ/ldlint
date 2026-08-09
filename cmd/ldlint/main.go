@@ -33,7 +33,7 @@ func main() {
 	refresh := flag.Bool("refresh", false, "Force refresh of the schema.org vocabulary cache")
 	explain := flag.String("explain", "", "Show valid properties and ancestors for a schema.org type")
 	format := flag.String("format", "text", "Output format: text or json")
-	quiet := flag.Bool("quiet", false, "Only show errors (suppress OK schemas)")
+	quiet := flag.Bool("quiet", false, "Only show errors and warnings (suppress OK schemas)")
 	verbose := flag.Bool("verbose", false, "Show property names for each schema")
 	noColor := flag.Bool("no-color", false, "Disable colored output")
 	flag.Usage = func() {
@@ -268,7 +268,7 @@ func processReader(r io.Reader, name string, vocab *vocabulary.Vocab) validate.R
 func filterErrorsOnly(results []validate.Result) []validate.Result {
 	var filtered []validate.Result
 	for _, r := range results {
-		if r.TotalErrors() > 0 {
+		if r.TotalIssues() > 0 {
 			fr := validate.Result{File: r.File, ExtractError: r.ExtractError}
 			for _, s := range r.Schemas {
 				if len(s.Issues) > 0 {

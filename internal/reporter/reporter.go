@@ -13,11 +13,12 @@ import (
 
 // ANSI color codes
 const (
-	reset = "\033[0m"
-	red   = "\033[31m"
-	green = "\033[32m"
-	bold  = "\033[1m"
-	dim   = "\033[2m"
+	reset  = "\033[0m"
+	red    = "\033[31m"
+	green  = "\033[32m"
+	yellow = "\033[33m"
+	bold   = "\033[1m"
+	dim    = "\033[2m"
 )
 
 // Format is the output format type.
@@ -40,23 +41,27 @@ func reportJSON(w io.Writer, results []validate.Result, elapsed time.Duration) i
 	totalFiles := len(results)
 	totalSchemas := 0
 	totalErrors := 0
+	totalWarnings := 0
 	for _, r := range results {
 		totalErrors += r.TotalErrors()
+		totalWarnings += r.TotalWarnings()
 		totalSchemas += len(r.Schemas)
 	}
 
 	output := struct {
-		Results      []validate.Result `json:"results"`
-		TotalFiles   int               `json:"totalFiles"`
-		TotalSchemas int               `json:"totalSchemas"`
-		TotalErrors  int               `json:"totalErrors"`
-		Elapsed      string            `json:"elapsed"`
+		Results       []validate.Result `json:"results"`
+		TotalFiles    int               `json:"totalFiles"`
+		TotalSchemas  int               `json:"totalSchemas"`
+		TotalErrors   int               `json:"totalErrors"`
+		TotalWarnings int               `json:"totalWarnings"`
+		Elapsed       string            `json:"elapsed"`
 	}{
-		Results:      results,
-		TotalFiles:   totalFiles,
-		TotalSchemas: totalSchemas,
-		TotalErrors:  totalErrors,
-		Elapsed:      fmt.Sprintf("%.2fs", elapsed.Seconds()),
+		Results:       results,
+		TotalFiles:    totalFiles,
+		TotalSchemas:  totalSchemas,
+		TotalErrors:   totalErrors,
+		TotalWarnings: totalWarnings,
+		Elapsed:       fmt.Sprintf("%.2fs", elapsed.Seconds()),
 	}
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
@@ -69,11 +74,12 @@ func reportText(w io.Writer, results []validate.Result, color bool, verbose bool
 	totalFiles := len(results)
 	totalSchemas := 0
 	totalErrors := 0
+	totalWarnings := 0
 
 	for _, r := range results {
 		if r.ExtractError != "" {
 			fmt.Fprintf(w, "%s\n", filePath(r.File, color))
-			fmt.Fprintf(w, "  %s %s\n", errorTag("EXTRACT", color), r.ExtractError)
+			fmt.Fprintf(w, "  %s %s\n", issueTag(validate.SeverityError, "EXTRACT", color), r.ExtractError)
 			totalErrors++
 			continue
 		}
@@ -107,8 +113,12 @@ func reportText(w io.Writer, results []validate.Result, color bool, verbose bool
 
 			fmt.Fprintf(w, "  %s\n", typeName)
 			for _, issue := range s.Issues {
-				totalErrors++
-				tag := errorTag(string(issue.Kind), color)
+				if issue.Severity == validate.SeverityWarning {
+					totalWarnings++
+				} else {
+					totalErrors++
+				}
+				tag := issueTag(issue.Severity, string(issue.Kind), color)
 				fmt.Fprintf(w, "    %s  %s\n", tag, issue.Message)
 
 				if issue.Path != "" && issue.Path != issue.Property {
@@ -132,11 +142,14 @@ func reportText(w io.Writer, results []validate.Result, color bool, verbose bool
 	}
 
 	// Summary
-	summary := fmt.Sprintf("%d %s, %d %s, %d %s (%.2fs)",
+	summary := fmt.Sprintf("%d %s, %d %s, %d %s",
 		totalFiles, plural(totalFiles, "file", "files"),
 		totalSchemas, plural(totalSchemas, "schema", "schemas"),
-		totalErrors, plural(totalErrors, "error", "errors"),
-		elapsed.Seconds())
+		totalErrors, plural(totalErrors, "error", "errors"))
+	if totalWarnings > 0 {
+		summary += fmt.Sprintf(", %d %s", totalWarnings, plural(totalWarnings, "warning", "warnings"))
+	}
+	summary += fmt.Sprintf(" (%.2fs)", elapsed.Seconds())
 	if totalErrors == 0 {
 		fmt.Fprintf(w, "%s\n", greenText(summary, color))
 	} else {
@@ -162,10 +175,14 @@ func filePath(path string, color bool) string {
 	return path
 }
 
-func errorTag(kind string, color bool) string {
-	tag := fmt.Sprintf("ERROR  %s", kind)
+func issueTag(severity validate.Severity, kind string, color bool) string {
+	label, c := "ERROR", red
+	if severity == validate.SeverityWarning {
+		label, c = "WARN", yellow
+	}
+	tag := fmt.Sprintf("%-5s  %s", label, kind)
 	if color {
-		return red + tag + reset
+		return c + tag + reset
 	}
 	return tag
 }

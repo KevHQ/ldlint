@@ -27,6 +27,23 @@ type Vocab struct {
 	TypeAncestors map[string][]string
 	// PropertyDomains maps a property name to the types it is valid on.
 	PropertyDomains map[string][]string
+	// SupersededTypes and SupersededProperties map a deprecated term to its
+	// replacement. Kept apart because a type and a property can share a name
+	// (Season and season are both superseded).
+	SupersededTypes      map[string]string
+	SupersededProperties map[string]string
+}
+
+// SupersededType returns the replacement for a deprecated type.
+func (v *Vocab) SupersededType(typeName string) (string, bool) {
+	replacement, ok := v.SupersededTypes[typeName]
+	return replacement, ok
+}
+
+// SupersededProperty returns the replacement for a deprecated property.
+func (v *Vocab) SupersededProperty(property string) (string, bool) {
+	replacement, ok := v.SupersededProperties[property]
+	return replacement, ok
 }
 
 // PropertiesOf returns all valid properties for a type (including inherited). Not sorted.
@@ -161,6 +178,7 @@ type graphNode struct {
 	SubClassOf     json.RawMessage `json:"rdfs:subClassOf"`
 	DomainIncludes json.RawMessage `json:"schema:domainIncludes"`
 	RangeIncludes  json.RawMessage `json:"schema:rangeIncludes"`
+	SupersededBy   json.RawMessage `json:"schema:supersededBy"`
 }
 
 func parse(data []byte) (*Vocab, error) {
@@ -173,6 +191,9 @@ func parse(data []byte) (*Vocab, error) {
 	classParents := make(map[string][]string) // type -> direct parents
 	// Second pass: collect all properties and their domains (using sets to dedupe)
 	propertyDomainSets := make(map[string]map[string]bool) // property -> set of types
+
+	supersededTypes := make(map[string]string)
+	supersededProperties := make(map[string]string)
 
 	for _, rawNode := range raw.Graph {
 		var node graphNode
@@ -187,12 +208,20 @@ func parse(data []byte) (*Vocab, error) {
 
 		types := extractStringOrArray(node.Type)
 
+		var supersededBy string
+		if refs := extractIDRefs(node.SupersededBy); len(refs) > 0 {
+			supersededBy = stripPrefix(refs[0])
+		}
+
 		if containsAny(types, "rdfs:Class") {
 			parents := extractIDRefs(node.SubClassOf)
 			for i, p := range parents {
 				parents[i] = stripPrefix(p)
 			}
 			classParents[name] = parents
+			if supersededBy != "" {
+				supersededTypes[name] = supersededBy
+			}
 		}
 
 		if containsAny(types, "rdf:Property") {
@@ -202,6 +231,9 @@ func parse(data []byte) (*Vocab, error) {
 			}
 			for _, d := range domains {
 				propertyDomainSets[name][stripPrefix(d)] = true
+			}
+			if supersededBy != "" {
+				supersededProperties[name] = supersededBy
 			}
 		}
 	}
@@ -220,35 +252,44 @@ func parse(data []byte) (*Vocab, error) {
 		typeAncestors[typeName] = buildAncestors(typeName, classParents)
 	}
 
+	// Invert the ancestor chains once. Walking every type looking for each
+	// domain instead costs types x ancestors per property, which dominates startup.
+	descendants := make(map[string][]string, len(classParents))
+	for typeName, ancestors := range typeAncestors {
+		for _, ancestor := range ancestors {
+			descendants[ancestor] = append(descendants[ancestor], typeName)
+		}
+	}
+
 	// Build valid properties per type
-	validProperties := make(map[string]map[string]bool)
+	validProperties := make(map[string]map[string]bool, len(classParents))
 	for typeName := range classParents {
 		validProperties[typeName] = make(map[string]bool)
 	}
 	for prop, domains := range propertyDomains {
 		for _, domain := range domains {
 			// Add to the domain type itself
-			if _, ok := validProperties[domain]; ok {
-				validProperties[domain][prop] = true
+			if props, ok := validProperties[domain]; ok {
+				props[prop] = true
 			}
 			// Add to all descendants of the domain type
-			for typeName, ancestors := range typeAncestors {
-				for _, ancestor := range ancestors {
-					if ancestor == domain {
-						if validProperties[typeName] == nil {
-							validProperties[typeName] = make(map[string]bool)
-						}
-						validProperties[typeName][prop] = true
-					}
+			for _, typeName := range descendants[domain] {
+				props, ok := validProperties[typeName]
+				if !ok {
+					props = make(map[string]bool)
+					validProperties[typeName] = props
 				}
+				props[prop] = true
 			}
 		}
 	}
 
 	return &Vocab{
-		ValidProperties: validProperties,
-		TypeAncestors:   typeAncestors,
-		PropertyDomains: propertyDomains,
+		ValidProperties:      validProperties,
+		TypeAncestors:        typeAncestors,
+		PropertyDomains:      propertyDomains,
+		SupersededTypes:      supersededTypes,
+		SupersededProperties: supersededProperties,
 	}, nil
 }
 

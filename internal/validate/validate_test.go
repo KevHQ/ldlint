@@ -125,3 +125,71 @@ func TestParseError(t *testing.T) {
 		t.Errorf("expected PARSE kind, got %s", result.Issues[0].Kind)
 	}
 }
+
+func TestSupersededPropertyWarns(t *testing.T) {
+	vocab := loadTestVocab(t)
+	data := json.RawMessage(`{"@type":"Organization","name":"Acme","serviceArea":"Ireland"}`)
+
+	result := Block(data, vocab)
+	if len(result.Issues) != 1 {
+		t.Fatalf("got %d issues, want 1: %+v", len(result.Issues), result.Issues)
+	}
+	issue := result.Issues[0]
+	if issue.Kind != KindSuperseded {
+		t.Errorf("Kind = %s, want %s", issue.Kind, KindSuperseded)
+	}
+	if issue.Severity != SeverityWarning {
+		t.Errorf("Severity = %s, want %s -- deprecated markup must not fail a build", issue.Severity, SeverityWarning)
+	}
+	if issue.ReplacedBy != "areaServed" {
+		t.Errorf("ReplacedBy = %q, want areaServed", issue.ReplacedBy)
+	}
+}
+
+func TestSupersededTypeWarns(t *testing.T) {
+	vocab := loadTestVocab(t)
+	result := Block(json.RawMessage(`{"@type":"Code","name":"x"}`), vocab)
+
+	if len(result.Issues) != 1 || result.Issues[0].Kind != KindSuperseded {
+		t.Fatalf("want one SUPERSEDED issue, got %+v", result.Issues)
+	}
+	if result.Issues[0].ReplacedBy != "SoftwareSourceCode" {
+		t.Errorf("ReplacedBy = %q, want SoftwareSourceCode", result.Issues[0].ReplacedBy)
+	}
+}
+
+func TestWarningsDoNotCountAsErrors(t *testing.T) {
+	vocab := loadTestVocab(t)
+	r := Result{Schemas: []SchemaResult{
+		Block(json.RawMessage(`{"@type":"Organization","serviceArea":"IE","bogusProp":1}`), vocab),
+	}}
+	if got := r.TotalErrors(); got != 1 {
+		t.Errorf("TotalErrors = %d, want 1 (the warning must not count)", got)
+	}
+	if got := r.TotalWarnings(); got != 1 {
+		t.Errorf("TotalWarnings = %d, want 1", got)
+	}
+	if got := r.TotalIssues(); got != 2 {
+		t.Errorf("TotalIssues = %d, want 2", got)
+	}
+}
+
+func TestEveryIssueCarriesSeverity(t *testing.T) {
+	vocab := loadTestVocab(t)
+	blocks := []string{
+		`{"@type":"Organization","bogusProp":1}`,
+		`{"@type":"NotARealType"}`,
+		`{"@type":"Organization","serviceArea":"IE"}`,
+		`42`,
+	}
+	for _, b := range blocks {
+		for _, issue := range Block(json.RawMessage(b), vocab).Issues {
+			if issue.Severity == "" {
+				t.Errorf("%s: issue %s has no severity", b, issue.Kind)
+			}
+			if issue.Severity != issue.Kind.Severity() {
+				t.Errorf("%s: severity %q does not match kind %s", b, issue.Severity, issue.Kind)
+			}
+		}
+	}
+}
